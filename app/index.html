@@ -1,0 +1,332 @@
+<!DOCTYPE html>
+<html lang="ja">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<meta name="theme-color" content="#1b1e26">
+<link rel="manifest" href="/manifest.webmanifest">
+<link rel="apple-touch-icon" href="/icon-192.png">
+<title>PocketForge</title>
+<style>
+  * { box-sizing: border-box; }
+  body { margin: 0; font-family: sans-serif; background: #14161c; color: #e8eaf0; font-size: 16px; }
+  header { padding: 12px 16px; background: #1b1e26; font-weight: bold; font-size: 18px; position: sticky; top: 0; z-index: 5; }
+  main { padding: 12px; display: flex; flex-direction: column; gap: 12px; max-width: 720px; margin: 0 auto; }
+  label { font-size: 13px; color: #9aa3b2; display: block; margin-bottom: 4px; }
+  textarea, select, input[type=number], input[type=text] {
+    width: 100%; background: #22252f; color: #e8eaf0; border: 1px solid #3a3f4f;
+    border-radius: 10px; padding: 10px; font-size: 15px;
+  }
+  textarea { min-height: 110px; resize: vertical; }
+  textarea.neg { min-height: 70px; }
+  .row { display: flex; gap: 8px; }
+  .row > * { flex: 1; }
+  button {
+    background: #3d5a99; color: #fff; border: none; border-radius: 10px;
+    padding: 12px; font-size: 16px; cursor: pointer;
+  }
+  button.sub { background: #2c303d; font-size: 14px; padding: 10px; }
+  button:disabled { opacity: .5; }
+  #genBtn { padding: 16px; font-size: 18px; font-weight: bold; background: #4668ad; }
+  #progressWrap { display: none; }
+  #progressBarOuter { background: #2c303d; border-radius: 8px; height: 14px; overflow: hidden; }
+  #progressBar { background: #6f9bf5; height: 100%; width: 0%; transition: width .3s; }
+  #status { font-size: 13px; color: #9aa3b2; min-height: 18px; }
+  #result img { width: 100%; border-radius: 12px; }
+  #resultMeta { font-size: 13px; color: #9aa3b2; margin-top: 6px; }
+  #gallery { display: flex; gap: 8px; overflow-x: auto; }
+  #gallery img { height: 110px; border-radius: 8px; }
+  .err { color: #ff9a9a; font-size: 14px; white-space: pre-wrap; }
+</style>
+</head>
+<body>
+<header>PocketForge</header>
+<main>
+  <div>
+    <label>モデル</label>
+    <select id="model"></select>
+  </div>
+  <div>
+    <label>プロンプト</label>
+    <textarea id="prompt">masterpiece, best quality, 1girl, solo,</textarea>
+  </div>
+  <div>
+    <label>LoRAを追加（名前で検索）</label>
+    <input type="text" id="loraQ" placeholder="LoRA名の一部を入力" style="margin-bottom:8px">
+    <div class="row">
+      <select id="loraSel" style="flex:2"></select>
+      <input type="number" id="loraW" value="0.8" step="0.05" min="0" max="2">
+      <button class="sub" id="loraAdd" type="button">追加</button>
+    </div>
+  </div>
+  <div>
+    <label>ネガティブ</label>
+    <textarea id="negative" class="neg">lowres, bad anatomy, bad hands, missing fingers, extra digits, fewer digits, cropped, worst quality, low quality, blurry, watermark, signature, text</textarea>
+  </div>
+  <div class="row">
+    <div>
+      <label>サイズ</label>
+      <select id="size">
+        <option value="1152x1728" selected>縦 1152×1728</option>
+        <option value="832x1216">縦 832×1216</option>
+        <option value="1024x1024">正方形 1024×1024</option>
+        <option value="1728x1152">横 1728×1152</option>
+      </select>
+    </div>
+    <div>
+      <label>シード（-1でランダム）</label>
+      <div class="row">
+        <input type="number" id="seed" value="-1" style="flex:2">
+        <button class="sub" id="seedRandom" type="button">🎲 ランダム</button>
+      </div>
+    </div>
+  </div>
+  <div class="row">
+    <div>
+      <label>ステップ数</label>
+      <input type="number" id="steps" value="30" min="1" max="100">
+    </div>
+    <div>
+      <label>CFG</label>
+      <input type="number" id="cfg" value="5" step="0.5" min="1" max="30">
+    </div>
+  </div>
+  <button id="genBtn" type="button">生成する</button>
+  <div id="progressWrap">
+    <div id="progressBarOuter"><div id="progressBar"></div></div>
+  </div>
+  <div id="status"></div>
+  <div class="err" id="err"></div>
+  <div id="result"></div>
+  <div>
+    <label>このセッションの生成</label>
+    <div id="gallery"></div>
+  </div>
+  <hr style="border-color:#2c303d;width:100%">
+  <div>
+    <label>PNG情報（WebUIのPNG Info相当）</label>
+    <input type="file" id="pngFile" accept="image/png" style="background:#22252f;border:1px solid #3a3f4f;border-radius:10px;padding:10px;width:100%;color:#e8eaf0">
+  </div>
+  <div>
+    <label>最近の生成から選ぶ</label>
+    <div class="row">
+      <select id="recentSel" style="flex:3"></select>
+      <button class="sub" id="recentBtn" type="button">情報を表示</button>
+    </div>
+  </div>
+  <div id="infoResult"></div>
+</main>
+<script>
+const $ = id => document.getElementById(id);
+async function loadLists() {
+  try {
+    const models = await (await fetch('/api/sd-models')).json();
+    $('model').innerHTML = models.map(m =>
+      `<option value="${m.model_name}">${m.title}</option>`).join('');
+    if (savedForm && savedForm.model && [...$('model').options].some(o => o.value === savedForm.model)) {
+      $('model').value = savedForm.model;
+    }
+  } catch (e) { $('err').textContent = 'モデル一覧の取得に失敗しました。Forgeが起動しているか確認してください。'; }
+}
+const FORM_KEY = 'pocketforge-form-v1';
+let savedForm = null;
+try { savedForm = JSON.parse(localStorage.getItem(FORM_KEY) || 'null'); } catch (e) { savedForm = null; }
+function saveForm() {
+  try {
+    localStorage.setItem(FORM_KEY, JSON.stringify({
+      prompt: $('prompt').value, negative: $('negative').value,
+      seed: $('seed').value, steps: $('steps').value, cfg: $('cfg').value,
+      size: $('size').value, model: $('model').value
+    }));
+  } catch (e) { /* 保存失敗時は無視 */ }
+}
+let saveTimer = null;
+function queueSave() { clearTimeout(saveTimer); saveTimer = setTimeout(saveForm, 400); }
+function restoreForm() {
+  if (!savedForm) return;
+  if (savedForm.prompt) $('prompt').value = savedForm.prompt;
+  if (savedForm.negative) $('negative').value = savedForm.negative;
+  if (savedForm.seed !== undefined && savedForm.seed !== '') $('seed').value = savedForm.seed;
+  if (savedForm.steps) $('steps').value = savedForm.steps;
+  if (savedForm.cfg) $('cfg').value = savedForm.cfg;
+  if (savedForm.size) {
+    const sel = $('size');
+    if (![...sel.options].some(o => o.value === savedForm.size)) {
+      const opt = document.createElement('option');
+      opt.value = savedForm.size; opt.textContent = '前回: ' + savedForm.size;
+      sel.appendChild(opt);
+    }
+    sel.value = savedForm.size;
+  }
+}
+['prompt', 'negative', 'seed', 'steps', 'cfg', 'size', 'model'].forEach(id => {
+  $(id).addEventListener('input', queueSave);
+  $(id).addEventListener('change', queueSave);
+});
+restoreForm();
+$('seedRandom').onclick = () => { $('seed').value = -1; saveForm(); };
+let loraTimer = null;
+$('loraQ').addEventListener('input', () => {
+  clearTimeout(loraTimer);
+  const q = $('loraQ').value.trim();
+  if (!q) { $('loraSel').innerHTML = ''; return; }
+  loraTimer = setTimeout(async () => {
+    try {
+      const loras = await (await fetch('/api/loras?q=' + encodeURIComponent(q))).json();
+      $('loraSel').innerHTML = loras.map(l => `<option value="${l.name}">${l.name}</option>`).join('')
+        || '<option value="">（見つかりません）</option>';
+    } catch (e) { /* 検索失敗時は無視 */ }
+  }, 300);
+});
+$('loraAdd').onclick = () => {
+  const name = $('loraSel').value, w = $('loraW').value || '0.8';
+  if (!name) return;
+  const tag = `<lora:${name}:${w}>`;
+  const ta = $('prompt');
+  ta.value = ta.value.replace(/\s*$/, '') + (ta.value.trim() ? ', ' : '') + tag + ', ';
+  ta.focus();
+};
+let timer = null;
+async function pollProgress() {
+  try {
+    const p = await (await fetch('/api/progress')).json();
+    const pct = Math.round((p.progress || 0) * 100);
+    $('progressBar').style.width = pct + '%';
+    $('status').textContent = p.state && p.state.sampling_steps
+      ? `生成中… ${p.state.sampling_step} / ${p.state.sampling_steps} ステップ`
+      : '生成中…';
+  } catch (e) { /* ignore */ }
+}
+$('genBtn').onclick = async () => {
+  saveForm();
+  $('err').textContent = '';
+  $('genBtn').disabled = true;
+  $('progressWrap').style.display = 'block';
+  $('progressBar').style.width = '0%';
+  $('status').textContent = '生成中…';
+  timer = setInterval(pollProgress, 1500);
+  const [w, h] = $('size').value.split('x').map(Number);
+  const payload = {
+    prompt: $('prompt').value,
+    negative_prompt: $('negative').value,
+    steps: Number($('steps').value) || 30,
+    sampler_name: 'Euler a',
+    scheduler: 'Karras',
+    cfg_scale: Number($('cfg').value) || 5,
+    seed: Number($('seed').value),
+    width: w, height: h,
+    override_settings: { sd_model_checkpoint: $('model').value }
+  };
+  try {
+    const res = await (await fetch('/api/txt2img', {
+      method: 'POST', headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(payload)
+    })).json();
+    if (res.error) throw new Error(res.error);
+    const img = res.images[0];
+    const src = img.startsWith('data:') ? img : 'data:image/png;base64,' + img;
+    $('result').innerHTML = `<img src="${src}"><div id="resultMeta">シード: ${res.seed} / 保存: ${(res.saved || [])[0] || ''}</div>`;
+    const g = document.createElement('img');
+    g.src = src;
+    $('gallery').prepend(g);
+    $('status').textContent = '完了しました。';
+  } catch (e) {
+    $('err').textContent = '生成に失敗しました: ' + e.message;
+    $('status').textContent = '';
+  } finally {
+    clearInterval(timer);
+    $('genBtn').disabled = false;
+    $('progressWrap').style.display = 'none';
+  }
+};
+let lastInfo = null;
+function showInfo(info, imgSrc) {
+  lastInfo = info;
+  const rows = [];
+  if (info.model) rows.push(`モデル: ${info.model}`);
+  if (info.size) rows.push(`サイズ: ${info.size}`);
+  if (info.seed) rows.push(`シード: ${info.seed}`);
+  if (info.steps) rows.push(`ステップ: ${info.steps}`);
+  if (info.sampler) rows.push(`サンプラー: ${info.sampler}${info.schedule ? ' / ' + info.schedule : ''}`);
+  if (info.cfg) rows.push(`CFG: ${info.cfg}`);
+  const meta = rows.length ? `<div id="resultMeta">${rows.join('　')}</div>` : '';
+  const img = imgSrc ? `<img src="${imgSrc}" style="width:100%;border-radius:12px">` : '';
+  const raw = info.parameters
+    ? `<textarea readonly style="min-height:130px">${info.parameters.replace(/&/g, '&amp;').replace(/</g, '&lt;')}</textarea>`
+    : '<div class="err">この画像には生成情報が入っていませんでした。</div>';
+  const useBtn = info.prompt ? '<button class="sub" id="useInfo" type="button" style="width:100%;margin-top:8px">この設定を生成に使う</button>' : '';
+  $('infoResult').innerHTML = img + meta + raw + useBtn;
+  if (info.prompt) {
+    $('useInfo').onclick = () => {
+      $('prompt').value = info.prompt;
+      if (info.negative !== undefined) $('negative').value = info.negative;
+      if (info.seed) $('seed').value = info.seed;
+      if (info.steps) $('steps').value = info.steps;
+      if (info.cfg) $('cfg').value = info.cfg;
+      if (info.size) {
+        const sel = $('size');
+        const val = info.size.replace('×', 'x');
+        if (![...sel.options].some(o => o.value === val)) {
+          const opt = document.createElement('option');
+          opt.value = val; opt.textContent = '情報から: ' + val;
+          sel.appendChild(opt);
+        }
+        sel.value = val;
+      }
+      if (info.model) {
+        const msel = $('model');
+        const hit = [...msel.options].find(o => o.value.toLowerCase().includes(info.model.toLowerCase()));
+        if (hit) msel.value = hit.value;
+      }
+      window.scrollTo({ top: 0, behavior: 'smooth' });
+      $('status').textContent = 'PNG情報から設定を読み込みました。';
+      saveForm();
+    };
+  }
+}
+$('pngFile').addEventListener('change', async e => {
+  const file = e.target.files[0];
+  if (!file) return;
+  const dataUrl = await new Promise(res => {
+    const r = new FileReader();
+    r.onload = () => res(r.result);
+    r.readAsDataURL(file);
+  });
+  try {
+    const info = await (await fetch('/api/pnginfo', {
+      method: 'POST', headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ image: dataUrl })
+    })).json();
+    showInfo(info, dataUrl);
+  } catch (err) {
+    $('infoResult').innerHTML = '<div class="err">読み取りに失敗しました: ' + err.message + '</div>';
+  }
+});
+async function loadRecent() {
+  try {
+    const list = await (await fetch('/api/recent')).json();
+    $('recentSel').innerHTML = list.map(it => {
+      const d = new Date(it.mtime * 1000);
+      const label = `${it.source === 'output' ? 'WebUI' : 'アプリ'} ${d.getMonth() + 1}/${d.getDate()} ${String(d.getHours()).padStart(2, '0')}:${String(d.getMinutes()).padStart(2, '0')} ${it.name}`;
+      return `<option value="${it.id}">${label}</option>`;
+    }).join('') || '<option value="">（ありません）</option>';
+  } catch (e) { /* 任意機能 */ }
+}
+$('recentBtn').onclick = async () => {
+  const id = $('recentSel').value;
+  if (id === '') return;
+  try {
+    const info = await (await fetch('/api/pnginfo-file?id=' + id)).json();
+    showInfo(info, '/api/image-file?id=' + id);
+  } catch (err) {
+    $('infoResult').innerHTML = '<div class="err">読み取りに失敗しました: ' + err.message + '</div>';
+  }
+};
+if ('serviceWorker' in navigator) {
+  navigator.serviceWorker.register('/sw.js').catch(() => {});
+}
+loadLists();
+loadRecent();
+</script>
+</body>
+</html>
